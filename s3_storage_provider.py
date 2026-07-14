@@ -123,14 +123,24 @@ class S3StorageProviderBackend(StorageProvider):
     async def store_file(self, path, file_info):
         """See StorageProvider.store_file"""
 
-        return await self._module_api.defer_to_threadpool(
-            self._s3_pool,
-            self._get_s3_client().upload_file,
-            Filename=os.path.join(self.cache_directory, path),
-            Bucket=self.bucket,
-            Key=self.prefix + path,
-            ExtraArgs=self.extra_args,
-        )
+        local_path = os.path.join(self.cache_directory, path)
+        try:
+            await self._module_api.defer_to_threadpool(
+                self._s3_pool,
+                self._get_s3_client().upload_file,
+                Filename=local_path,
+                Bucket=self.bucket,
+                Key=self.prefix + path,
+                ExtraArgs=self.extra_args,
+            )
+            try:
+                os.remove(local_path)
+                logger.info("Successfully removed local file after uploading to S3: %s", local_path)
+            except OSError as e:
+                logger.warning("Failed to remove local file %s: %s", local_path, e)
+        except Exception as e:
+            logger.error("Failed to store file %s to S3: %s", path, e)
+            raise e
 
     async def fetch(self, path, file_info):
         """See StorageProvider.fetch"""
