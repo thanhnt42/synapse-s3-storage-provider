@@ -28,9 +28,52 @@ else:
 
 from threading import Event, Thread
 
-from mock import Mock
+try:
+    from mock import Mock, patch
+except ImportError:
+    from unittest.mock import Mock, patch
 
-from s3_storage_provider import _stream_to_producer, _S3Responder, _ProducerStatus
+from s3_storage_provider import (
+    _ProducerStatus,
+    _S3Responder,
+    _stream_to_producer,
+    s3_download_task,
+)
+
+
+class S3DownloadTaskTestCase(unittest.TestCase):
+    @patch("s3_storage_provider._stream_to_producer")
+    @patch("s3_storage_provider.reactor")
+    def test_passes_range_to_get_object(self, reactor, stream_to_producer):
+        s3_client = Mock()
+        body = Mock()
+        s3_client.get_object.return_value = {"Body": body}
+        deferred = Mock()
+
+        s3_download_task(
+            s3_client,
+            "bucket",
+            "key",
+            {},
+            "bytes=100-199",
+            deferred,
+        )
+
+        s3_client.get_object.assert_called_once_with(
+            Bucket="bucket", Key="key", Range="bytes=100-199"
+        )
+        reactor.callFromThread.assert_called_once()
+        stream_to_producer.assert_called_once()
+
+    @patch("s3_storage_provider._stream_to_producer")
+    @patch("s3_storage_provider.reactor")
+    def test_omits_range_for_full_download(self, reactor, stream_to_producer):
+        s3_client = Mock()
+        s3_client.get_object.return_value = {"Body": Mock()}
+
+        s3_download_task(s3_client, "bucket", "key", {}, None, Mock())
+
+        s3_client.get_object.assert_called_once_with(Bucket="bucket", Key="key")
 
 
 class StreamingProducerTestCase(unittest.TestCase):

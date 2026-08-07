@@ -145,6 +145,10 @@ class S3StorageProviderBackend(StorageProvider):
     async def fetch(self, path, file_info):
         """See StorageProvider.fetch"""
         d = defer.Deferred()
+        byte_range = getattr(file_info, "byte_range", None)
+        range_header = None
+        if byte_range is not None:
+            range_header = "bytes=%d-%d" % (byte_range.start, byte_range.end)
 
         # Don't await this directly, as it will resolve only once the streaming
         # download from S3 is concluded. Before that happens, we want to pass
@@ -161,6 +165,7 @@ class S3StorageProviderBackend(StorageProvider):
             self.bucket,
             self.prefix + path,
             self.extra_args,
+            range_header,
             d,
         )
 
@@ -215,7 +220,7 @@ class S3StorageProviderBackend(StorageProvider):
         return result
 
 
-def s3_download_task(s3_client, bucket, key, extra_args, deferred):
+def s3_download_task(s3_client, bucket, key, extra_args, range_header, deferred):
     """Attempts to download a file from S3.
 
     Args:
@@ -233,15 +238,16 @@ def s3_download_task(s3_client, bucket, key, extra_args, deferred):
     logger.info("Fetching %s from S3", key)
 
     try:
+        get_object_args = {"Bucket": bucket, "Key": key}
         if "SSECustomerKey" in extra_args and "SSECustomerAlgorithm" in extra_args:
-            resp = s3_client.get_object(
-                Bucket=bucket,
-                Key=key,
+            get_object_args.update(
                 SSECustomerKey=extra_args["SSECustomerKey"],
                 SSECustomerAlgorithm=extra_args["SSECustomerAlgorithm"],
             )
-        else:
-            resp = s3_client.get_object(Bucket=bucket, Key=key)
+        if range_header is not None:
+            get_object_args["Range"] = range_header
+
+        resp = s3_client.get_object(**get_object_args)
 
     except botocore.exceptions.ClientError as e:
         if e.response["Error"]["Code"] in ("404", "NoSuchKey",):
