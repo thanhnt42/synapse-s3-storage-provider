@@ -20,7 +20,7 @@ setup(
     ],
     python_requires='>=3.10, <4',
     py_modules=["s3_storage_provider"],
-    scripts=["scripts/s3_media_upload"],
+    scripts=["scripts/s3_media_upload", "scripts/s3_faststart.py"],
     install_requires=[
         "boto3>=1.36.0,<2.0",
         "botocore>=1.36.0,<2.0",

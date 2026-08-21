@@ -65,6 +65,38 @@ described [here](https://boto3.readthedocs.io/en/latest/guide/configuration.html
 Regular cleanup job
 -------------------
 
+MP4 fast-start optimization
+---------------------------
+
+When used with the patched Synapse media pipeline, set
+`store_synchronous: true` for the S3 provider. Synapse then enqueues a
+best-effort optimization job only after the S3 upload succeeds. The request is
+not blocked; a failed optimization leaves the original object unchanged.
+
+The optional `s3_faststart.py` worker remuxes MP4 files with `-c copy` and
+`-movflags +faststart`, moving the `moov` atom before `mdat` so video players
+can begin playback without reading the end of the file. It downloads each
+candidate to a temporary directory, validates the output with `ffprobe`, and
+only then replaces the original object through a temporary S3 key. The source
+object is left unchanged if ffmpeg fails.
+
+Install `ffmpeg` (including `ffprobe`) on the worker and run a dry run first:
+
+```bash
+s3_faststart.py my-bucket --prefix media/ --dry-run --max-objects 100
+```
+
+Then run the backfill with a bounded prefix or object count:
+
+```bash
+s3_faststart.py my-bucket --prefix media/ --max-objects 1000
+```
+
+The worker uses the standard boto3 credential and endpoint environment/configuration,
+so it also works with MinIO when `AWS_ENDPOINT_URL` (or the equivalent boto3
+configuration) is set. Do not run multiple workers against the same prefix unless
+you have accepted the extra temporary-object traffic.
+
 There is additionally a script at `scripts/s3_media_upload` which can be used
 in a regular job to upload content to s3, then delete that from local disk.
 This script can be used in combination with configuration for the storage

@@ -16,6 +16,8 @@
 
 import logging
 import os
+import subprocess
+import tempfile
 import threading
 
 from six import string_types
@@ -169,6 +171,21 @@ class S3StorageProviderBackend(StorageProvider):
         # chunks.
         return await make_deferred_yieldable(d)
 
+    async def optimize_file(self, path, file_info):
+        """Remux an MP4 with fast-start metadata after upload.
+
+        This is best-effort and runs outside Synapse's request path. The
+        original object is only replaced after ffmpeg has succeeded.
+        """
+
+        return await self._module_api.defer_to_threadpool(
+            self._s3_pool,
+            optimize_s3_object,
+            self._get_s3_client(),
+            self.bucket,
+            self.prefix + path,
+        )
+
     @staticmethod
     def parse_config(config):
         """Called on startup to parse config supplied. This should parse
@@ -254,6 +271,56 @@ def s3_download_task(s3_client, bucket, key, extra_args, deferred):
     producer = _S3Responder()
     reactor.callFromThread(deferred.callback, producer)
     _stream_to_producer(reactor, producer, resp["Body"], timeout=90.0)
+
+
+def optimize_s3_object(s3_client, bucket, key):
+    """Remux one object and atomically replace it, or raise on failure."""
+
+    head = s3_client.head_object(Bucket=bucket, Key=key)
+    metadata = dict(head.get("Metadata") or {})
+    if metadata.get("synapse-faststart") == "true":
+        return False
+
+    with tempfile.TemporaryDirectory(prefix="synapse-faststart-") as work:
+        source = os.path.join(work, "source.mp4")
+        output = os.path.join(work, "optimized.mp4")
+        temporary_key = key + ".faststart.tmp"
+        s3_client.download_file(bucket, key, source)
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                source,
+                "-map",
+                "0",
+                "-c",
+                "copy",
+                "-movflags",
+                "+faststart",
+                output,
+            ],
+            check=True,
+        )
+        metadata["synapse-faststart"] = "true"
+        extra_args = {"ContentType": head.get("ContentType", "video/mp4"), "Metadata": metadata}
+        if head.get("CacheControl"):
+            extra_args["CacheControl"] = head["CacheControl"]
+        s3_client.upload_file(output, bucket, temporary_key, ExtraArgs=extra_args)
+        try:
+            s3_client.copy_object(
+                Bucket=bucket,
+                Key=key,
+                CopySource={"Bucket": bucket, "Key": temporary_key},
+                MetadataDirective="REPLACE",
+                **extra_args,
+            )
+        finally:
+            s3_client.delete_object(Bucket=bucket, Key=temporary_key)
+    return True
 
 
 def _stream_to_producer(reactor, producer, body, status=None, timeout=None):
